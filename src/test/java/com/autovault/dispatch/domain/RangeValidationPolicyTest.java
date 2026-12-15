@@ -58,4 +58,74 @@ class RangeValidationPolicyTest {
             .isInstanceOf(DomainRuleViolationException.class)
             .hasMessageContaining("Insufficient battery range");
     }
+
+    @Test
+    void doesNotDerateRangeWhenBatteryTempAboveOrEqualToFiveCelsiusOrNull() {
+        // 80% of 450 km = 360 km; 300 km * 1.20 = 360 km exact boundary
+        assertThatCode(() -> RangeValidationPolicy.assertRangeSufficient(
+                COMPACT_EV,
+                new BigDecimal("80.00"),
+                new BigDecimal("300.00"),
+                new BigDecimal("0.20"),
+                new BigDecimal("15.00"),
+                new BigDecimal("22.0")))
+            .doesNotThrowAnyException();
+
+        assertThatCode(() -> RangeValidationPolicy.assertRangeSufficient(
+                COMPACT_EV,
+                new BigDecimal("80.00"),
+                new BigDecimal("300.00"),
+                new BigDecimal("0.20"),
+                new BigDecimal("15.00"),
+                new BigDecimal("5.00")))
+            .doesNotThrowAnyException();
+
+        assertThatCode(() -> RangeValidationPolicy.assertRangeSufficient(
+                COMPACT_EV,
+                new BigDecimal("80.00"),
+                new BigDecimal("300.00"),
+                new BigDecimal("0.20"),
+                new BigDecimal("15.00"),
+                null))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void rejectsBorderlineRangeWhenBatteryTempStrictlyBelowFiveCelsius() {
+        // 80% of 450 km = 360 km; at 2.0°C derated 20% -> 288.00 km < 360.00 km required
+        assertThatThrownBy(() -> RangeValidationPolicy.assertRangeSufficient(
+                COMPACT_EV,
+                new BigDecimal("80.00"),
+                new BigDecimal("300.00"),
+                new BigDecimal("0.20"),
+                new BigDecimal("15.00"),
+                new BigDecimal("2.0")))
+            .isInstanceOf(DomainRuleViolationException.class)
+            .hasMessageContaining("cold-weather derating")
+            .hasMessageContaining("288.00 km");
+
+        // Strict < 5.0°C check at 4.99°C
+        assertThatThrownBy(() -> RangeValidationPolicy.assertRangeSufficient(
+                COMPACT_EV,
+                new BigDecimal("80.00"),
+                new BigDecimal("300.00"),
+                new BigDecimal("0.20"),
+                new BigDecimal("15.00"),
+                new BigDecimal("4.99")))
+            .isInstanceOf(DomainRuleViolationException.class)
+            .hasMessageContaining("cold-weather derating");
+    }
+
+    @Test
+    void passesBelowFiveCelsiusWhenDeratedRangeCoversRequiredDistance() {
+        // 80% of 450 km = 360 km; derated 20% = 288.00 km; 240 km * 1.20 = 288.00 km exact boundary
+        assertThatCode(() -> RangeValidationPolicy.assertRangeSufficient(
+                COMPACT_EV,
+                new BigDecimal("80.00"),
+                new BigDecimal("240.00"),
+                new BigDecimal("0.20"),
+                new BigDecimal("15.00"),
+                new BigDecimal("2.0")))
+            .doesNotThrowAnyException();
+    }
 }

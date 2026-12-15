@@ -11,6 +11,9 @@ import java.math.RoundingMode;
  */
 public final class RangeValidationPolicy {
 
+    private static final BigDecimal COLD_WEATHER_THRESHOLD_CELSIUS = new BigDecimal("5.0");
+    private static final BigDecimal COLD_WEATHER_DERATING_MULTIPLIER = new BigDecimal("0.80");
+
     private RangeValidationPolicy() {
     }
 
@@ -20,6 +23,22 @@ public final class RangeValidationPolicy {
             BigDecimal plannedDistanceKm,
             BigDecimal safetyBufferRatio,
             BigDecimal minimumReserveSocPercent) {
+        assertRangeSufficient(
+            vehicle,
+            currentSocPercent,
+            plannedDistanceKm,
+            safetyBufferRatio,
+            minimumReserveSocPercent,
+            null);
+    }
+
+    public static void assertRangeSufficient(
+            Vehicle vehicle,
+            BigDecimal currentSocPercent,
+            BigDecimal plannedDistanceKm,
+            BigDecimal safetyBufferRatio,
+            BigDecimal minimumReserveSocPercent,
+            BigDecimal batteryTempCelsius) {
         if (plannedDistanceKm == null || plannedDistanceKm.compareTo(BigDecimal.ZERO) <= 0) {
             throw new DomainRuleViolationException("Planned trip distance km must be strictly positive");
         }
@@ -33,18 +52,40 @@ public final class RangeValidationPolicy {
         BigDecimal requiredRangeKm = plannedDistanceKm
             .multiply(multiplier)
             .setScale(2, RoundingMode.HALF_UP);
-        BigDecimal estimatedRangeKm = vehicle.estimateRangeKm(currentSocPercent);
+        BigDecimal standardRangeKm = vehicle.estimateRangeKm(currentSocPercent);
+        boolean coldWeatherDerated = batteryTempCelsius != null
+            && batteryTempCelsius.compareTo(COLD_WEATHER_THRESHOLD_CELSIUS) < 0;
+        BigDecimal effectiveRangeKm = coldWeatherDerated
+            ? standardRangeKm.multiply(COLD_WEATHER_DERATING_MULTIPLIER).setScale(2, RoundingMode.HALF_UP)
+            : standardRangeKm;
 
-        if (estimatedRangeKm.compareTo(requiredRangeKm) < 0) {
+        if (effectiveRangeKm.compareTo(requiredRangeKm) < 0) {
+            String bufferPercent = safetyBufferRatio
+                .multiply(BigDecimal.valueOf(100))
+                .stripTrailingZeros()
+                .toPlainString();
+            if (coldWeatherDerated) {
+                throw new DomainRuleViolationException(
+                    "Insufficient battery range due to cold-weather derating (20%% at %s°C) for VIN %s: effective %s km (standard %s km) at %s%% SoC, required %s km (%s km + %s%% safety buffer)"
+                        .formatted(
+                            batteryTempCelsius,
+                            vehicle.getVin(),
+                            effectiveRangeKm,
+                            standardRangeKm,
+                            currentSocPercent,
+                            requiredRangeKm,
+                            plannedDistanceKm,
+                            bufferPercent));
+            }
             throw new DomainRuleViolationException(
                 "Insufficient battery range for VIN %s: estimated %s km at %s%% SoC, required %s km (%s km + %s%% safety buffer)"
                     .formatted(
                         vehicle.getVin(),
-                        estimatedRangeKm,
+                        effectiveRangeKm,
                         currentSocPercent,
                         requiredRangeKm,
                         plannedDistanceKm,
-                        safetyBufferRatio.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString()));
+                        bufferPercent));
         }
     }
 }

@@ -21,8 +21,9 @@ Before confirming any reservation, `DispatchService` enforces all five cross-mod
 5. **Battery Range & Safety Buffer (`telemetry` + `RangeValidationPolicy`):**
    - Latest telemetry snapshot must exist.
    - `currentSocPercent >= autovault.dispatch.minimum-reserve-soc-percent` (default `15.0%`).
-   - Estimated range at current SoC must cover planned distance plus safety buffer (`autovault.dispatch.range-safety-buffer-ratio`, default `0.20` / `+20%`):
-     $$\text{estimatedRangeKm}(\text{SoC}) \ge \text{plannedDistanceKm} \times (1 + \text{safetyBufferRatio})$$
+   - **Cold-Weather Range Derating (`batteryTempCelsius < 5.0°C`):** When the latest telemetry battery temperature is strictly below `5.0°C`, usable range is derated by `20%` (`effectiveRangeKm = estimatedRangeKm(SoC) * 0.80`, rounded `HALF_UP` to 2 decimal places). When `batteryTempCelsius >= 5.0°C` (or unreported), `effectiveRangeKm = estimatedRangeKm(SoC)` with zero derating.
+   - Effective range must cover planned distance plus safety buffer (`autovault.dispatch.range-safety-buffer-ratio`, default `0.20` / `+20%`), otherwise `DomainRuleViolationException` is thrown (indicating cold-weather derating insufficiency when derated):
+     $$\text{effectiveRangeKm}(\text{SoC}, T_{\text{batt}}) \ge \text{plannedDistanceKm} \times (1 + \text{safetyBufferRatio})$$
 
 ## 4. Pre-Release Re-Verification (`DispatchService.dispatchTrip`)
-Because telemetry fault codes, thermal spikes, or safety recalls may arrive *between* reservation creation and road departure, `dispatchTrip` re-runs both `MaintenanceService.assertDispatchEligible` and `RangeValidationPolicy.assertRangeSufficient` before transitioning the vehicle to `IN_TRANSIT`.
+Because telemetry fault codes, thermal spikes, cold-weather temperature drops below `5.0°C`, or safety recalls may arrive *between* reservation creation and road departure, `dispatchTrip` re-runs both `MaintenanceService.assertDispatchEligible` and `RangeValidationPolicy.assertRangeSufficient` against the latest telemetry snapshot before transitioning the vehicle to `IN_TRANSIT`.

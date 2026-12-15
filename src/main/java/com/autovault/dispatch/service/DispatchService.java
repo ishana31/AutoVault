@@ -206,6 +206,7 @@ public class DispatchService {
             snapshot.getStateOfChargePercent(),
             plannedDistanceKm,
             safetyBufferRatio,
-            minimumReserveSocPercent);
+            minimumReserveSocPercent,
+            snapshot.getBatteryTempCelsius());
     }
 }
