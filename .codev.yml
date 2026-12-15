@@ -1,0 +1,16 @@
+version: 1
+
+project:
+  name: autovault-platform
+  allowed_jira_projects: ["AUTO"]
+  repo_keywords: ["autovault", "fleet", "vehicle", "vin", "telemetry", "dispatch", "charging", "billing", "maintenance", "contract"]
+  sibling_repos: ["autovault-driver-ios", "autovault-driver-android"]
+  repo_affinity_strict: true
+
+workflow:
+  require_plan_approval: false
+  transition_jira_on_pr: "In Review"
+  docs_paths:
+    - README.md
+    - specs/**/*.md
+    - docs/**/*.md

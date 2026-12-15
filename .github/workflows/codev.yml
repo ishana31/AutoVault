@@ -1,0 +1,124 @@
+name: Codev Factory Trigger
+
+on:
+  workflow_dispatch:
+    inputs:
+      ticket_key:
+        description: "Jira ticket key (e.g. AUTO-1)"
+        required: true
+        type: string
+      mode:
+        description: "Action mode"
+        required: false
+        type: choice
+        options: ["run", "resume"]
+        default: "run"
+      resume_action:
+        description: "When mode='resume': approve | revise | retry"
+        required: false
+        type: choice
+        options: ["approve", "revise", "retry"]
+        default: "approve"
+      revision_notes:
+        description: "Optional revision feedback when resume_action='revise'"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Dry-run only (produce plan & diff without pushing)"
+        required: false
+        type: boolean
+        default: false
+      auto_approve:
+        description: "Run end-to-end in a single job without pausing for plan approval"
+        required: false
+        type: boolean
+        default: true
+
+  issue_comment:
+    types: [created]
+
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+
+jobs:
+  manual-run:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ishana31/codev/.github/workflows/codev-reusable.yml@main
+    with:
+      mode: ${{ inputs.mode }}
+      ticket_key: ${{ inputs.ticket_key }}
+      resume_action: ${{ inputs.resume_action }}
+      revision_notes: ${{ inputs.revision_notes }}
+      dry_run: ${{ inputs.dry_run }}
+      auto_approve: ${{ inputs.auto_approve }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+      JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      CODEV_GITHUB_TOKEN: ${{ secrets.CODEV_GITHUB_TOKEN }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+
+  slash-command:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      (contains(github.event.comment.body, '/factory ') ||
+       contains(github.event.comment.body, '/codev '))
+    uses: ishana31/codev/.github/workflows/codev-reusable.yml@main
+    with:
+      mode: "comment"
+      issue_number: ${{ github.event.issue.number }}
+      is_pr: ${{ github.event.issue.pull_request != null }}
+      comment_body: ${{ github.event.comment.body }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+      JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      CODEV_GITHUB_TOKEN: ${{ secrets.CODEV_GITHUB_TOKEN }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+
+  extract-label-ticket:
+    if: github.event_name == 'issues' && github.event.label.name == 'codev:run'
+    runs-on: ubuntu-latest
+    outputs:
+      ticket_key: ${{ steps.parse.outputs.ticket_key }}
+    steps:
+      - id: parse
+        env:
+          ISSUE_TEXT: "${{ github.event.issue.title }} ${{ github.event.issue.body }}"
+        run: |
+          KEY=$(echo "$ISSUE_TEXT" | grep -oE '[A-Z][A-Z0-9_]{1,15}-[0-9]+' | head -n1 || true)
+          if [ -z "$KEY" ]; then
+            echo "::error::No Jira ticket key (e.g. AUTO-1) found in issue title or body."
+            exit 1
+          fi
+          echo "ticket_key=$KEY" >> "$GITHUB_OUTPUT"
+
+  label-run:
+    needs: extract-label-ticket
+    uses: ishana31/codev/.github/workflows/codev-reusable.yml@main
+    with:
+      mode: "run"
+      ticket_key: ${{ needs.extract-label-ticket.outputs.ticket_key }}
+      issue_number: ${{ github.event.issue.number }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+      JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      CODEV_GITHUB_TOKEN: ${{ secrets.CODEV_GITHUB_TOKEN }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
