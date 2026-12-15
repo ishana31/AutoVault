@@ -1,0 +1,10 @@
+target/
+.codev/
+.env
+.env.*
+.idea/
+.vscode/
+*.iml
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,32 @@
+spring:
+  application:
+    name: autovault-platform
+  datasource:
+    url: jdbc:h2:mem:autovault;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+autovault:
+  dispatch:
+    range-safety-buffer-ratio: 0.20
+    minimum-reserve-soc-percent: 15.0
+  maintenance:
+    preventive-interval-km: 15000
+    critical-battery-temp-celsius: 55.0
+  charging:
+    idle-grace-minutes: 15
+    idle-fee-per-minute-usd: 0.40
+  billing:
+    late-return-fee-per-minute-usd: 0.75
