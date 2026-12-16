@@ -37,3 +37,10 @@ Invoices can only be generated once a `TripReservation` reaches `COMPLETED` (at 
 
 ## 4. Settlement Lifecycle (`InvoiceStatus`)
 `DRAFT -> ISSUED -> PAID / DISPUTED` (`DISPUTED` may transition back to `ISSUED` or directly to `PAID`; `PAID` is terminal). Paying an invoice requires a non-blank `paymentReference`.
+
+## 5. Multi-Leg & Swap Disruption Billing
+For trips with one or more mid-trip emergency vehicle swaps (`VehicleSwapRecord`), `InvoiceGenerationService` produces a single consolidated multi-leg invoice:
+- **Rate Protection on Operational Auto-Upgrades:** Base rental charges preserve the original reservation rate when an operational swap upgrades the replacement vehicle class.
+- **Multi-Leg Mileage Aggregation:** Driven distance is aggregated across all trip legs before evaluating `includedKmAllowance` and `overagePerKmRate`.
+- **Multi-Vehicle Charging & Damage Aggregation:** Completed charging sessions (energy and billable idle minutes) and post-trip maintenance damage work orders are aggregated across all vehicles assigned during the trip (`relatedTripId == tripId`).
+- **SLA Roadside Disruption Credits:** Eligible roadside swap disruptions apply SLA disruption credits to the consolidated invoice.
