@@ -40,3 +40,13 @@ Work orders strictly follow `OPEN -> IN_PROGRESS -> COMPLETED`:
 2. An active `SafetyRecall` applies to the vehicle's VIN or model,
 3. Any `OPEN` or `IN_PROGRESS` `WorkOrder` exists for the VIN, or
 4. `currentOdometerKm + plannedTripKm >= nextPreventiveServiceDueKm(vin)`.
+
+## 6. Emergency Mid-Trip Swap Holds & Work Orders (`SwapIncidentReason`)
+When `EmergencySwapService.swapActiveVehicle` executes an atomic roadside vehicle swap for an active `DISPATCHED` reservation:
+1. **Odometer Sync & Hold Placement:** The outgoing vehicle's odometer is synchronized via `VehicleInventoryService.synchronizeOdometer(outgoingVin, outgoingIncidentOdometerKm)` and its lifecycle state transitions immediately to `MAINTENANCE_HOLD`.
+2. **Incident-Specific Work-Order Routing (linked via `relatedTripId = reservationId`):**
+   - `MECHANICAL_FAULT` -> opens an automated `DIAGNOSTIC_FAULT` `WorkOrder` (`$0.00` customer charge).
+   - `BATTERY_DEPLETION` -> opens an automated `DIAGNOSTIC_FAULT` `WorkOrder` (`$0.00` customer charge).
+   - `THERMAL_ALERT` -> opens an automated `THERMAL_INSPECTION` `WorkOrder` (`$0.00` customer charge).
+   - `DRIVER_DAMAGE` -> opens a `POST_TRIP_DAMAGE` `WorkOrder` carrying the optional driver-fault `customerChargeUsd` (`Money`), which is automatically aggregated under `MAINTENANCE_DAMAGE` during invoice generation. Assessing a positive customer charge for any non-`DRIVER_DAMAGE` reason is rejected (`HTTP 422`).
+3. **Audit Linkage & Hold Release:** The created `WorkOrder.id` is persisted on the immutable `VehicleSwapRecord`. Releasing the outgoing vehicle from `MAINTENANCE_HOLD` back to `AVAILABLE` obeys the standard Section 4 completion rules (all open/in-progress work orders completed and zero active safety recalls).

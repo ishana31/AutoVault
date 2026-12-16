@@ -89,6 +89,7 @@ public class DispatchService {
         TripReservation reservation = new TripReservation(
             request.contractNumber(),
             vin,
+            vehicle.getVehicleClass(),
             request.driverId(),
             requestedWindow,
             request.plannedDistanceKm(),
@@ -177,7 +178,21 @@ public class DispatchService {
         return reservationRepository.findByContractNumberIgnoreCaseOrderByCreatedAtDesc(contractNumber.trim());
     }
 
-    private void assertNoOverlappingReservations(
+    public boolean hasOverlappingReservations(
+            Vin vin, TimeWindow candidateWindow, UUID excludeReservationId) {
+        List<TripReservation> existing = reservationRepository.findByVinAndStatusIn(vin, ACTIVE_WINDOW_STATUSES);
+        for (TripReservation active : existing) {
+            if (excludeReservationId != null && excludeReservationId.equals(active.getId())) {
+                continue;
+            }
+            if (active.getPlannedWindow().overlaps(candidateWindow)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void assertNoOverlappingReservations(
             Vin vin, TimeWindow candidateWindow, UUID excludeReservationId) {
         List<TripReservation> existing = reservationRepository.findByVinAndStatusIn(vin, ACTIVE_WINDOW_STATUSES);
         for (TripReservation active : existing) {
@@ -196,16 +211,43 @@ public class DispatchService {
         }
     }
 
-    private void assertSufficientBatteryRange(Vehicle vehicle, BigDecimal plannedDistanceKm) {
+    public boolean hasSufficientBatteryRange(Vehicle vehicle, BigDecimal requiredDistanceKm) {
+        try {
+            assertSufficientBatteryRange(vehicle, requiredDistanceKm);
+            return true;
+        } catch (DomainRuleViolationException ex) {
+            return false;
+        }
+    }
+
+    public void assertSufficientBatteryRange(Vehicle vehicle, BigDecimal plannedDistanceKm) {
         VehicleTelemetrySnapshot snapshot = telemetryService.findLatestSnapshot(vehicle.getVin())
             .orElseThrow(() -> new DomainRuleViolationException(
                 "Telemetry State-of-Charge snapshot is required before dispatching VIN " + vehicle.getVin()));
 
+        BigDecimal effectiveDistance = plannedDistanceKm != null ? plannedDistanceKm : BigDecimal.ZERO;
+        if (effectiveDistance.compareTo(BigDecimal.ZERO) <= 0) {
+            if (snapshot.getStateOfChargePercent().compareTo(minimumReserveSocPercent) < 0) {
+                throw new DomainRuleViolationException(
+                    "Vehicle %s battery SoC (%s%%) is below minimum reserve (%s%%)"
+                        .formatted(vehicle.getVin(), snapshot.getStateOfChargePercent(), minimumReserveSocPercent));
+            }
+            return;
+        }
+
         RangeValidationPolicy.assertRangeSufficient(
             vehicle,
             snapshot.getStateOfChargePercent(),
-            plannedDistanceKm,
+            effectiveDistance,
             safetyBufferRatio,
             minimumReserveSocPercent);
+    }
+
+    public BigDecimal getSafetyBufferRatio() {
+        return safetyBufferRatio;
+    }
+
+    public BigDecimal getMinimumReserveSocPercent() {
+        return minimumReserveSocPercent;
     }
 }
