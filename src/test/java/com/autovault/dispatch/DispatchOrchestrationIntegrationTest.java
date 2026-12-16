@@ -184,4 +184,101 @@ class DispatchOrchestrationIntegrationTest {
         assertThat(completed.getLateReturnMinutes()).isEqualTo(30L);
         assertThat(inventoryService.getByVin(VIN).getStatus()).isEqualTo(VehicleLifecycleState.AVAILABLE);
     }
+
+    @Test
+    void rejectsBorderlineVehicleAtTwoCelsiusAfterPassingAtTwentyTwoCelsius() {
+        // 80% SoC -> 360 km standard range; 300 km * 1.20 = 360 km exact boundary -> passes at 22°C
+        telemetryService.ingestHeartbeat(new IngestTelemetryRequest(
+            VIN_STR,
+            new BigDecimal("1000.00"),
+            new BigDecimal("80.0"),
+            new BigDecimal("22.0"),
+            Set.of(),
+            Instant.parse("2026-06-23T07:00:00Z")));
+
+        TripReservation reserved = dispatchService.reserveTrip(new CreateReservationRequest(
+            CONTRACT_NO,
+            VIN_STR,
+            "DRV-401",
+            Instant.parse("2026-06-23T08:00:00Z"),
+            Instant.parse("2026-06-23T14:00:00Z"),
+            new BigDecimal("300.00")));
+        assertThat(reserved.getStatus()).isEqualTo(TripStatus.RESERVED);
+
+        // Battery temperature drops to 2°C -> 20% derating -> 288 km < 360 km -> dispatch rejected
+        telemetryService.ingestHeartbeat(new IngestTelemetryRequest(
+            VIN_STR,
+            new BigDecimal("1000.00"),
+            new BigDecimal("80.0"),
+            new BigDecimal("2.0"),
+            Set.of(),
+            Instant.parse("2026-06-23T07:45:00Z")));
+
+        assertThatThrownBy(() -> dispatchService.dispatchTrip(
+                reserved.getId(), Instant.parse("2026-06-23T08:05:00Z")))
+            .isInstanceOf(DomainRuleViolationException.class)
+            .hasMessageContaining("cold-weather derating");
+
+        // New reservation at 2°C with same borderline SoC is also rejected
+        dispatchService.cancelReservation(reserved.getId());
+        assertThatThrownBy(() -> dispatchService.reserveTrip(new CreateReservationRequest(
+                CONTRACT_NO,
+                VIN_STR,
+                "DRV-401",
+                Instant.parse("2026-06-23T08:00:00Z"),
+                Instant.parse("2026-06-23T14:00:00Z"),
+                new BigDecimal("300.00"))))
+            .isInstanceOf(DomainRuleViolationException.class)
+            .hasMessageContaining("cold-weather derating");
+    }
+
+    @Test
+    void dispatchesCleanlyAtTwoCelsiusWhenSocCoversColdWeatherDeratedRange() {
+        // 85% SoC -> 382.50 km standard -> 306.00 km derated at 2°C >= 300.00 km (250 km * 1.20)
+        telemetryService.ingestHeartbeat(new IngestTelemetryRequest(
+            VIN_STR,
+            new BigDecimal("1000.00"),
+            new BigDecimal("85.0"),
+            new BigDecimal("2.0"),
+            Set.of(),
+            Instant.parse("2026-06-24T07:30:00Z")));
+
+        TripReservation reserved = dispatchService.reserveTrip(new CreateReservationRequest(
+            CONTRACT_NO,
+            VIN_STR,
+            "DRV-402",
+            Instant.parse("2026-06-24T08:00:00Z"),
+            Instant.parse("2026-06-24T12:00:00Z"),
+            new BigDecimal("250.00")));
+        TripReservation dispatched = dispatchService.dispatchTrip(
+            reserved.getId(), Instant.parse("2026-06-24T08:05:00Z"));
+
+        assertThat(dispatched.getStatus()).isEqualTo(TripStatus.DISPATCHED);
+        assertThat(inventoryService.getByVin(VIN).getStatus()).isEqualTo(VehicleLifecycleState.IN_TRANSIT);
+    }
+
+    @Test
+    void preservesStandardRangeCalculationAtExactFiveCelsiusBoundary() {
+        // 80% SoC -> 360 km standard range; 5.0°C is NOT < 5.0°C -> no derating -> 360 km >= 360 km
+        telemetryService.ingestHeartbeat(new IngestTelemetryRequest(
+            VIN_STR,
+            new BigDecimal("1000.00"),
+            new BigDecimal("80.0"),
+            new BigDecimal("5.0"),
+            Set.of(),
+            Instant.parse("2026-06-25T07:30:00Z")));
+
+        TripReservation reserved = dispatchService.reserveTrip(new CreateReservationRequest(
+            CONTRACT_NO,
+            VIN_STR,
+            "DRV-403",
+            Instant.parse("2026-06-25T08:00:00Z"),
+            Instant.parse("2026-06-25T14:00:00Z"),
+            new BigDecimal("300.00")));
+        TripReservation dispatched = dispatchService.dispatchTrip(
+            reserved.getId(), Instant.parse("2026-06-25T08:05:00Z"));
+
+        assertThat(dispatched.getStatus()).isEqualTo(TripStatus.DISPATCHED);
+        assertThat(inventoryService.getByVin(VIN).getStatus()).isEqualTo(VehicleLifecycleState.IN_TRANSIT);
+    }
 }
