@@ -1,39 +1,44 @@
+# Caller workflow for target repositories (.github/workflows/codev.yml)
+# Flow:
+#   Job 1 (codev-plan) generates plan.md -> posts to GitHub Summary & Jira -> pauses at 'codev-plan-approval' Environment.
+#   Reviewer clicks [Review deployments -> Approve and deploy] -> Job 2 (codev-execute) implements code, tests, & opens PR!
+
 name: Codev Factory Trigger
 
 on:
   workflow_dispatch:
     inputs:
       ticket_key:
-        description: "Jira ticket key (e.g. AUTO-1)"
+        description: "Jira ticket key (e.g. AUTO-2)"
         required: true
         type: string
-      mode:
-        description: "Action mode"
-        required: false
-        type: choice
-        options: ["run", "resume"]
-        default: "run"
-      resume_action:
-        description: "When mode='resume': approve | revise | retry"
-        required: false
-        type: choice
-        options: ["approve", "revise", "retry"]
-        default: "approve"
-      revision_notes:
-        description: "Optional revision feedback when resume_action='revise'"
-        required: false
-        type: string
-        default: ""
       dry_run:
         description: "Dry-run only (produce plan & diff without pushing)"
         required: false
         type: boolean
         default: false
       auto_approve:
-        description: "Run end-to-end in a single job without pausing for plan approval"
+        description: "Skip human plan approval gate (fast-track)"
         required: false
         type: boolean
-        default: true
+        default: false
+      mode:
+        description: "Action mode ('run' for standard 2-stage flow, 'resume' for manual revise)"
+        required: false
+        type: choice
+        options: ["run", "resume"]
+        default: "run"
+      resume_action:
+        description: "When mode='resume': revise | approve | retry"
+        required: false
+        type: choice
+        options: ["revise", "approve", "retry"]
+        default: "revise"
+      revision_notes:
+        description: "Feedback notes when revising a plan"
+        required: false
+        type: string
+        default: ""
 
   issue_comment:
     types: [created]
@@ -48,9 +53,10 @@ permissions:
   actions: read
 
 jobs:
+  # 1. Manual workflow_dispatch trigger (2-stage Plan -> Environment Approval -> Execute)
   manual-run:
     if: github.event_name == 'workflow_dispatch'
-    uses: ishana31/codev/.github/workflows/codev-reusable.yml@main
+    uses: ishana31/codev/.github/workflows/codev-reusable.yml@feature/plan-approval-gate
     with:
       mode: ${{ inputs.mode }}
       ticket_key: ${{ inputs.ticket_key }}
@@ -68,12 +74,13 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
       TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
 
+  # 2. Issue or PR slash-command trigger (/factory ... or /codev ...)
   slash-command:
     if: >-
       github.event_name == 'issue_comment' &&
       (contains(github.event.comment.body, '/factory ') ||
        contains(github.event.comment.body, '/codev '))
-    uses: ishana31/codev/.github/workflows/codev-reusable.yml@main
+    uses: ishana31/codev/.github/workflows/codev-reusable.yml@feature/plan-approval-gate
     with:
       mode: "comment"
       issue_number: ${{ github.event.issue.number }}
@@ -89,6 +96,7 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
       TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
 
+  # 3. Label trigger ('codev:run' label added to an issue titled '[AUTO-2] ...')
   extract-label-ticket:
     if: github.event_name == 'issues' && github.event.label.name == 'codev:run'
     runs-on: ubuntu-latest
@@ -101,14 +109,14 @@ jobs:
         run: |
           KEY=$(echo "$ISSUE_TEXT" | grep -oE '[A-Z][A-Z0-9_]{1,15}-[0-9]+' | head -n1 || true)
           if [ -z "$KEY" ]; then
-            echo "::error::No Jira ticket key (e.g. AUTO-1) found in issue title or body."
+            echo "::error::No Jira ticket key (e.g. AUTO-2) found in issue title or body."
             exit 1
           fi
           echo "ticket_key=$KEY" >> "$GITHUB_OUTPUT"
 
   label-run:
     needs: extract-label-ticket
-    uses: ishana31/codev/.github/workflows/codev-reusable.yml@main
+    uses: ishana31/codev/.github/workflows/codev-reusable.yml@feature/plan-approval-gate
     with:
       mode: "run"
       ticket_key: ${{ needs.extract-label-ticket.outputs.ticket_key }}
