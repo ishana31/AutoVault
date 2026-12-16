@@ -7,10 +7,15 @@ import com.autovault.billing.repository.InvoiceRepository;
 import com.autovault.charging.domain.ChargingSession;
 import com.autovault.charging.service.ChargingSessionService;
 import com.autovault.contracts.domain.FleetContract;
+import com.autovault.contracts.domain.SlaTier;
 import com.autovault.contracts.service.ContractService;
+import com.autovault.dispatch.domain.SwapIncidentReason;
 import com.autovault.dispatch.domain.TripReservation;
 import com.autovault.dispatch.domain.TripStatus;
+import com.autovault.dispatch.domain.VehicleSwapRecord;
+import com.autovault.dispatch.repository.VehicleSwapRecordRepository;
 import com.autovault.dispatch.service.DispatchService;
+import com.autovault.inventory.domain.VehicleClass;
 import com.autovault.maintenance.service.MaintenanceService;
 import com.autovault.shared.domain.Money;
 import com.autovault.shared.exception.DomainRuleViolationException;
@@ -34,7 +39,9 @@ public class InvoiceGenerationService {
     private final ContractService contractService;
     private final ChargingSessionService chargingService;
     private final MaintenanceService maintenanceService;
+    private final VehicleSwapRecordRepository swapRecordRepository;
     private final Money lateReturnFeePerMinute;
+    private final Money slaDisruptionCreditBase;
     private final AtomicLong sequence = new AtomicLong(1000L);
 
     public InvoiceGenerationService(
@@ -43,14 +50,19 @@ public class InvoiceGenerationService {
             ContractService contractService,
             ChargingSessionService chargingService,
             MaintenanceService maintenanceService,
+            VehicleSwapRecordRepository swapRecordRepository,
             @Value("${autovault.billing.late-return-fee-per-minute-usd:0.75}")
-            BigDecimal lateReturnFeePerMinuteUsd) {
+            BigDecimal lateReturnFeePerMinuteUsd,
+            @Value("${autovault.billing.sla-disruption-credit-base-usd:25.00}")
+            BigDecimal slaDisruptionCreditBaseUsd) {
         this.invoiceRepository = invoiceRepository;
         this.dispatchService = dispatchService;
         this.contractService = contractService;
         this.chargingService = chargingService;
         this.maintenanceService = maintenanceService;
+        this.swapRecordRepository = swapRecordRepository;
         this.lateReturnFeePerMinute = Money.usd(lateReturnFeePerMinuteUsd);
+        this.slaDisruptionCreditBase = Money.usd(slaDisruptionCreditBaseUsd);
     }
 
     @Transactional
@@ -67,27 +79,39 @@ public class InvoiceGenerationService {
         }
 
         FleetContract contract = contractService.getByContractNumber(trip.getContractNumber());
+        List<VehicleSwapRecord> swaps = swapRecordRepository.findByReservationIdOrderBySwapSequenceAsc(tripId);
+        boolean multiLegTrip = !swaps.isEmpty();
+        VehicleClass bookedClass = trip.getOriginalVehicleClass();
+        int totalLegs = swaps.size() + 1;
         List<InvoiceLineItem> items = new ArrayList<>();
         Money grossSubtotal = Money.zeroUsd();
 
-        // 1. Duration base charge
+        // 1. Duration base charge (always honored at original booked class tariff, no SLA upgrade surcharge)
         long billableHours = trip.effectiveBillableHoursCeiling();
         Money baseCharge = contract.calculateDurationBaseCharge(billableHours);
+        String baseDescription = multiLegTrip && bookedClass != null
+            ? "Base fleet rental (%d billable ceiling hours; booked %s class tariff honored across %d legs)"
+                .formatted(billableHours, bookedClass, totalLegs)
+            : "Base fleet rental (%d billable ceiling hours)".formatted(billableHours);
         items.add(new InvoiceLineItem(
             LineItemCategory.BASE_DURATION,
-            "Base fleet rental (%d billable ceiling hours)".formatted(billableHours),
+            baseDescription,
             BigDecimal.valueOf(billableHours),
             baseCharge));
         grossSubtotal = grossSubtotal.add(baseCharge);
 
-        // 2. Mileage overage charge
+        // 2. Multi-leg cumulative mileage overage charge
         BigDecimal drivenKm = trip.getActualDrivenKm();
         Money mileageOverage = contract.calculateMileageOverageCharge(drivenKm);
         if (mileageOverage.isPositive()) {
             BigDecimal excessKm = drivenKm.subtract(contract.getIncludedKmAllowance());
+            String mileageDescription = multiLegTrip
+                ? "Multi-leg excess mileage across %d vehicle legs above %s km allowance"
+                    .formatted(totalLegs, contract.getIncludedKmAllowance())
+                : "Excess mileage above %s km allowance".formatted(contract.getIncludedKmAllowance());
             items.add(new InvoiceLineItem(
                 LineItemCategory.MILEAGE_OVERAGE,
-                "Excess mileage above %s km allowance".formatted(contract.getIncludedKmAllowance()),
+                mileageDescription,
                 excessKm,
                 mileageOverage));
             grossSubtotal = grossSubtotal.add(mileageOverage);
@@ -145,12 +169,17 @@ public class InvoiceGenerationService {
             grossSubtotal = grossSubtotal.add(latePenalty);
         }
 
-        // 6. Post-trip maintenance inspection / damage charges
+        // 6. Post-trip maintenance inspection / damage charges (including DRIVER_DAMAGE swap work orders)
         Money damageCharges = maintenanceService.calculateTripInspectionAndDamageCharges(tripId);
         if (damageCharges.isPositive()) {
+            boolean hasDriverDamageSwap = swaps.stream()
+                .anyMatch(swap -> swap.getIncidentReason() == SwapIncidentReason.DRIVER_DAMAGE);
+            String damageDescription = hasDriverDamageSwap
+                ? "Post-trip inspection and mid-trip driver damage remediation"
+                : "Post-trip inspection and damage remediation";
             items.add(new InvoiceLineItem(
                 LineItemCategory.MAINTENANCE_DAMAGE,
-                "Post-trip inspection and damage remediation",
+                damageDescription,
                 BigDecimal.ONE,
                 damageCharges));
             grossSubtotal = grossSubtotal.add(damageCharges);
@@ -159,17 +188,43 @@ public class InvoiceGenerationService {
         // 7. SLA tier loyalty discount applied to rental base + mileage overage
         BigDecimal discountPct = contract.getSlaTier().tierDiscountPercent();
         Money discountableBase = baseCharge.add(mileageOverage);
-        Money discountAmount = discountableBase.percentage(discountPct);
-        if (discountAmount.isPositive()) {
+        Money tierDiscountAmount = discountableBase.percentage(discountPct);
+        if (tierDiscountAmount.isPositive()) {
             items.add(new InvoiceLineItem(
                 LineItemCategory.TIER_DISCOUNT,
                 "%s tier discount (%s%% on rental & mileage)"
                     .formatted(contract.getSlaTier().name(), discountPct),
                 discountPct,
-                discountAmount.multiply(BigDecimal.valueOf(-1))));
+                tierDiscountAmount.multiply(BigDecimal.valueOf(-1))));
         }
 
-        Money totalAmount = grossSubtotal.subtract(discountAmount).maxZero();
+        // 8. SLA roadside disruption credit for qualifying fleet-fault mid-trip swaps
+        long qualifyingSwapCount = swaps.stream()
+            .filter(swap -> swap.getIncidentReason().qualifiesForSlaDisruptionCredit())
+            .count();
+        Money appliedDisruptionCredit = Money.zeroUsd();
+        if (qualifyingSwapCount > 0L) {
+            Money creditPerSwap = slaDisruptionCreditPerSwap(contract.getSlaTier());
+            Money rawDisruptionCredit = creditPerSwap.multiply(qualifyingSwapCount);
+            Money remainingAfterTierDiscount = grossSubtotal.subtract(tierDiscountAmount).maxZero();
+            appliedDisruptionCredit = rawDisruptionCredit.subtract(remainingAfterTierDiscount).isPositive()
+                ? remainingAfterTierDiscount
+                : rawDisruptionCredit;
+            if (appliedDisruptionCredit.isPositive()) {
+                items.add(new InvoiceLineItem(
+                    LineItemCategory.SLA_DISRUPTION_CREDIT,
+                    "%s SLA roadside disruption credit (%d qualifying swap%s)"
+                        .formatted(
+                            contract.getSlaTier().name(),
+                            qualifyingSwapCount,
+                            qualifyingSwapCount == 1L ? "" : "s"),
+                    BigDecimal.valueOf(qualifyingSwapCount),
+                    appliedDisruptionCredit.multiply(BigDecimal.valueOf(-1))));
+            }
+        }
+
+        Money totalDiscountAmount = tierDiscountAmount.add(appliedDisruptionCredit);
+        Money totalAmount = grossSubtotal.subtract(totalDiscountAmount).maxZero();
         String invoiceNumber = "INV-" + sequence.incrementAndGet() + "-"
             + tripId.toString().substring(0, 6).toUpperCase();
 
@@ -180,10 +235,19 @@ public class InvoiceGenerationService {
             trip.getVin(),
             items,
             grossSubtotal,
-            discountAmount,
+            totalDiscountAmount,
             totalAmount,
             Instant.now());
         return invoiceRepository.save(invoice);
+    }
+
+    private Money slaDisruptionCreditPerSwap(SlaTier slaTier) {
+        long multiplier = switch (slaTier) {
+            case STANDARD -> 1L;
+            case PRIORITY -> 2L;
+            case DEDICATED -> 3L;
+        };
+        return slaDisruptionCreditBase.multiply(multiplier);
     }
 
     @Transactional
