@@ -49,8 +49,8 @@ flowchart TD
 | `maintenance` | Automated event-driven `MAINTENANCE_HOLD`, `15,000 km` preventive service intervals, VIN/model `SafetyRecall` holds, `WorkOrder` (`OPEN -> IN_PROGRESS -> COMPLETED`), post-trip damage charges | `specs/telemetry-and-maintenance-holds.md` |
 | `charging` | `ChargingDepot`, `ChargerStall`, `ChargingSession` (`PLUGGED_IN -> CHARGING -> COMPLETED`), `DepotLoadBalancer` proportional kW curtailment capped strictly at site transformer capacity, post-charge idle grace (`15 min`) | `specs/charging-and-load-balancing.md` |
 | `contracts` | `FleetContract`, `SlaTier` (`STANDARD`, `PRIORITY`, `DEDICATED`), allowed vehicle classes, contract windows, daily/hourly capped base rates, mileage allowances, kWh tariffs, loyalty discounts | `specs/contracts-and-billing-tariffs.md` |
-| `dispatch` | `TripReservation` (`REQUESTED -> RESERVED -> DISPATCHED -> COMPLETED / CANCELLED`), 5-gate cross-module orchestration + `RangeValidationPolicy` (`15%` SoC floor + `20%` route safety buffer, [ADR-002](docs/adr/ADR-002-ev-dispatch-safety-buffers.md)) | `specs/dispatch-and-range-validation.md` |
-| `billing` | `Invoice` (`DRAFT -> ISSUED -> PAID / DISPUTED`), cross-module aggregation of base rental, mileage overage, SLA fee, charging energy, billable idle minutes, late return penalties, maintenance damage, and tier discounts | `specs/contracts-and-billing-tariffs.md` |
+| `dispatch` | `TripReservation` (`REQUESTED -> RESERVED -> DISPATCHED -> COMPLETED / CANCELLED`), 5-gate cross-module orchestration + `RangeValidationPolicy` (`15%` SoC floor + `20%` route safety buffer, [ADR-002](docs/adr/ADR-002-ev-dispatch-safety-buffers.md)), mid-trip emergency swaps (`VehicleSwapRecord`, max 2) | `specs/dispatch-and-range-validation.md` |
+| `billing` | `Invoice` (`DRAFT -> ISSUED -> PAID / DISPUTED`), cross-module multi-leg aggregation of base rental (with auto-upgrade rate protection), mileage overage, SLA fee, charging energy, billable idle minutes, late return penalties, maintenance damage, tier discounts, and SLA disruption credits | `specs/contracts-and-billing-tariffs.md` |
 
 ---
 
@@ -84,6 +84,9 @@ All endpoints return JSON and standardize errors via RFC 7807 `ProblemDetail` (`
 - **Dispatch (`/api/v1/dispatch`):**
   - `POST /api/v1/dispatch/reservations` — Validate all 5 cross-module gates & reserve vehicle
   - `POST /api/v1/dispatch/reservations/{id}/dispatch` — Re-verify readiness & release vehicle (`IN_TRANSIT`)
+  - `POST /api/v1/dispatch/reservations/{id}/swap-vehicle` — Execute mid-trip emergency vehicle swap (explicit VIN or automatic optimal selection)
+  - `GET /api/v1/dispatch/reservations/{id}/swaps` — List ordered `VehicleSwapRecord` history for a reservation
+  - `GET /api/v1/dispatch/reservations/{id}/swap-candidates` — List ranked eligible replacement vehicles for a dispatched reservation
   - `POST /api/v1/dispatch/reservations/{id}/complete` — Complete trip & record driven km / late minutes
   - `POST /api/v1/dispatch/reservations/{id}/cancel` — Cancel reservation
   - `GET /api/v1/dispatch/reservations/{id}` & `GET /api/v1/dispatch/reservations?contractNumber=`

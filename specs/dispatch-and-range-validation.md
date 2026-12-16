@@ -2,7 +2,7 @@
 
 ## 1. Scope & Ownership
 - **Module:** `com.autovault.dispatch`
-- **Primary Aggregates & Policies:** `TripReservation`, `TripStatus`, `RangeValidationPolicy`, `DispatchService`
+- **Primary Aggregates & Policies:** `TripReservation`, `TripStatus`, `VehicleSwapRecord`, `RangeValidationPolicy`, `DispatchService`
 - **Cross-Module Collaborators:** Orchestrates `contracts`, `inventory`, `telemetry`, and `maintenance`.
 
 ## 2. Reservation & Trip Lifecycle (`TripStatus`)
@@ -26,3 +26,17 @@ Before confirming any reservation, `DispatchService` enforces all five cross-mod
 
 ## 4. Pre-Release Re-Verification (`DispatchService.dispatchTrip`)
 Because telemetry fault codes, thermal spikes, or safety recalls may arrive *between* reservation creation and road departure, `dispatchTrip` re-runs both `MaintenanceService.assertDispatchEligible` and `RangeValidationPolicy.assertRangeSufficient` before transitioning the vehicle to `IN_TRANSIT`.
+
+## 5. Mid-Trip Emergency Vehicle Swap (`VehicleSwapRecord`)
+While a `TripReservation` is in `DISPATCHED` state, dispatch supports atomic mid-trip emergency vehicle replacement:
+- **Incident Reasons:** Typed swap reasons cover `MECHANICAL_FAULT`, `BATTERY_DEPLETION`, `THERMAL_ALERT`, and `DRIVER_DAMAGE`.
+- **Swap History & Hard Cap:** Swaps are persisted as an ordered `VehicleSwapRecord` history per reservation with a hard maximum of `2` swaps; attempting a 3rd swap raises `DomainRuleViolationException` (`HTTP 422 Unprocessable Entity`).
+- **Replacement Selection:** Supports both an explicit replacement VIN and automatic optimal vehicle selection using candidate eligibility gates and ranking rules (including SLA auto-upgrade ranking).
+- **Atomic Cross-Module Execution & Error Handling:**
+  - Allowed only when `TripReservation` is `DISPATCHED` (non-`DISPATCHED` state raises `InvalidStateTransitionException`, `HTTP 409 Conflict`).
+  - Fails atomically with `HTTP 422` (`DomainRuleViolationException`) or `HTTP 409` (`InvalidStateTransitionException`) via RFC 7807 `ProblemDetail` when zero eligible replacement vehicles exist or an explicit VIN fails readiness/eligibility gates.
+  - Updates vehicle odometers, inventory lifecycle states, maintenance work orders, and charging sessions within a single atomic operation.
+- **REST Endpoints:**
+  - `POST /api/v1/dispatch/reservations/{id}/swap-vehicle` — Execute emergency vehicle swap.
+  - `GET /api/v1/dispatch/reservations/{id}/swaps` — Retrieve ordered `VehicleSwapRecord` history.
+  - `GET /api/v1/dispatch/reservations/{id}/swap-candidates` — Retrieve ranked eligible replacement candidates.
